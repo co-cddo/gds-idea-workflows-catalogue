@@ -75,7 +75,7 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          NO_PERMISSION="::warning::Could not cancel queued deploys. Grant actions: write to the calling job so a failed deploy stops the queue."
+          NO_PERMISSION="::warning::Could not cancel queued deploys. Add actions: write to the permissions of the job that calls cd_workflow_cdk.yml in this repo's workflow file."
 
           if ! WORKFLOW_ID=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id) \
             || ! WAITING_RUNS=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$BRANCH&per_page=100" \
