@@ -6,8 +6,6 @@ on:
 permissions:
   id-token: write
   contents: read
-  # The caller must grant this too; the failure step uses it to cancel queued deploys.
-  actions: write
 
 jobs:
   deploy:
@@ -67,18 +65,24 @@ jobs:
           PHASE=${{ github.ref == 'refs/heads/prod' && 'prod' || 'dev' }}
           cdk deploy --all --require-approval never --context phase=$PHASE
 
-      # A failed deploy stops the deploys queued behind it, so newer code waits for a person to look.
+      # Needs `actions: write` from the caller; without it the step warns and the deploys behind keep running.
       - name: Cancel deploys queued behind this one
         if: failure()
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          WORKFLOW_ID=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
-          WAITING_RUNS=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$BRANCH&per_page=100" \
-            --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN_ID) | .id")
+          NO_PERMISSION="::warning::Could not cancel queued deploys. Grant actions: write to the calling job so a failed deploy stops the queue."
+
+          if ! WORKFLOW_ID=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id) \
+            || ! WAITING_RUNS=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$BRANCH&per_page=100" \
+              --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN_ID) | .id"); then
+            echo "$NO_PERMISSION"
+            exit 0
+          fi
 
           if [ -z "$WAITING_RUNS" ]; then
             echo "No deploys queued behind this one."
@@ -86,7 +90,10 @@ jobs:
           fi
 
           for WAITING_RUN in $WAITING_RUNS; do
-            gh run cancel "$WAITING_RUN" --repo "$REPO"
+            if ! gh run cancel "$WAITING_RUN" --repo "$REPO"; then
+              echo "$NO_PERMISSION"
+              exit 0
+            fi
             echo "::error::Cancelled run $WAITING_RUN because this deploy failed. Fix forward, or re-run it once this failure is understood."
           done
 

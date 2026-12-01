@@ -41,7 +41,7 @@ dev → PR → prod → merge → deploy to PROD
 
 ## Queued deployments
 
-`cd_workflow_cdk.yml`, `terraform-deployment.yml` (on `apply`) and `auto_tag_release.yml` queue their runs with `queue: max`. If a PR merges while the last deploy is still running, the new deploy waits and then runs. It is not cancelled. This lets you merge a stack of PRs one after another.
+`cd_workflow_cdk.yml`, `terraform-deployment.yml` (on `apply`) and `auto_tag_release.yml` queue their runs with `queue: max`. If a PR merges while the last deploy is still running, the new deploy waits and then runs. It is not cancelled. This lets two PRs merge close together without their deploys clashing.
 
 The group names are:
 
@@ -53,7 +53,7 @@ Do not use these names in your own workflow-level `concurrency`. A matching grou
 
 If a `cd_workflow_cdk.yml` deploy fails, it cancels the runs of the same workflow that are waiting on the same branch. Newer code does not deploy on top of a failure until someone has looked. To deploy anyway, re-run the cancelled run, or merge a fix.
 
-The job that calls `cd_workflow_cdk.yml` must grant `actions: write`, which the cancel step needs. Without it, the run fails at startup:
+The cancel step needs the calling job to grant `actions: write`. Without it, the step prints a warning and the queued deploys keep running. The deploy itself is not affected.
 
 ```yaml
   cd:
