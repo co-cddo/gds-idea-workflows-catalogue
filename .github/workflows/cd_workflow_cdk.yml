@@ -12,6 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/prod'
     environment: ${{ github.ref == 'refs/heads/prod' && 'PROD' || 'DEV' }}
+    # Deploys to one branch wait their turn and run one at a time.
+    concurrency:
+      group: cdk-deploy-${{ github.repository }}-${{ github.ref }}
+      queue: max
 
     steps:
       - name: Checkout
@@ -79,3 +83,43 @@ jobs:
           source .venv/bin/activate
           PHASE=${{ github.ref == 'refs/heads/prod' && 'prod' || 'dev' }}
           cdk deploy --all --require-approval never --context phase=$PHASE
+
+      # Needs `actions: write` from the caller; without it the step warns and the deploys behind keep running.
+      - name: Cancel deploys queued behind this one
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          NO_PERMISSION="::warning::Could not cancel queued deploys. Add actions: write to the permissions of the job that calls cd_workflow_cdk.yml in this repo's workflow file."
+
+          if ! WORKFLOW_ID=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id) \
+            || ! WAITING_RUNS=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$BRANCH&per_page=100" \
+              --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $RUN_ID) | .id"); then
+            echo "$NO_PERMISSION"
+            exit 0
+          fi
+
+          if [ -z "$WAITING_RUNS" ]; then
+            echo "No deploys queued behind this one."
+            exit 0
+          fi
+
+          for WAITING_RUN in $WAITING_RUNS; do
+            if ! gh run cancel "$WAITING_RUN" --repo "$REPO"; then
+              echo "$NO_PERMISSION"
+              exit 0
+            fi
+            echo "::error::Cancelled run $WAITING_RUN because this deploy failed. Fix forward, or re-run it once this failure is understood."
+          done
+
+          {
+            echo "### Queued deploys cancelled"
+            echo "This deploy failed, so these runs on \`$BRANCH\` were cancelled before they reached AWS:"
+            for WAITING_RUN in $WAITING_RUNS; do
+              echo "- https://github.com/$REPO/actions/runs/$WAITING_RUN"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
