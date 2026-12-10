@@ -1,0 +1,148 @@
+# Monthly Tech Debt Scan Reusable Workflow
+#
+# Scans the whole default branch of the calling repo with the AI reviewer (AWS Bedrock Claude
+# and the GitHub MCP Server) and opens one dated issue labelled 'ai-review' with the findings.
+# When an earlier scan issue exists, the issue also says which findings were resolved, persist
+# or are new. It only creates issues: it never comments, edits or closes anything.
+#
+# Usage in consuming repos (copy this caller next to the ai-review one, e.g.
+# .github/workflows/techdebt.yml):
+#
+#   name: Tech debt scan
+#
+#   on:
+#     schedule:
+#       - cron: "0 6 1 * *"   # 06:00 UTC on the 1st of each month
+#     workflow_dispatch:
+#
+#   jobs:
+#     techdebt:
+#       uses: co-cddo/gds-idea-workflows-catalogue/.github/workflows/ci_techdebt.yml@main
+#       secrets: inherit
+#
+# A second run on the same UTC day is refused (no scan, no issue, job fails), so do not
+# trigger workflow_dispatch twice in one day.
+#
+# Prerequisites:
+#   - AWS CDK deployed (ai-reviewer-role exists in the target account)
+#   - Org-level secrets: GDS_IDEA_AI_REVIEWER_APP_ID, GDS_IDEA_AI_REVIEWER_APP_PRIVATE_KEY
+#     (from the gds-idea-ai-reviewer GitHub App)
+#   - The GitHub App must be installed on the consuming repo, with the 'Issues: read and write'
+#     permission granted (accept the permission change on every installation)
+#   - The 'ai-review' label must already exist in the consuming repo (the scan fails
+#     rather than create an issue without it)
+#   - Scheduled workflows only run on the default branch, and GitHub disables them after
+#     60 days without repository activity
+
+name: CI Tech Debt Scan
+
+on:
+  workflow_call:
+    inputs:
+      aws_account_id:
+        type: string
+        required: false
+        default: "992382722318"
+        description: "AWS account ID with Bedrock access"
+      aws_role_name:
+        type: string
+        required: false
+        default: "ai-reviewer-role"
+        description: "IAM role name for Bedrock access (OIDC)"
+      model_id:
+        type: string
+        required: false
+        default: "anthropic.claude-sonnet-5-5"
+        description: "AWS Bedrock model ID for the scan"
+      aws_region:
+        type: string
+        required: false
+        default: "eu-west-2"
+        description: "AWS region for Bedrock API"
+      inference_profile_arn:
+        type: string
+        required: false
+        default: "arn:aws:bedrock:eu-west-2:992382722318:application-inference-profile/349njfpbtcgo"
+        description: "AI Reviewer inference profile ARN, used for per-team cost tracking. Pass your team's ARN to track its costs separately."
+      max_files:
+        type: string
+        required: false
+        default: "25"
+        description: "Maximum number of files to read in one scan"
+
+    secrets:
+      GDS_IDEA_AI_REVIEWER_APP_ID:
+        description: "GitHub App ID for the AI reviewer"
+        required: false
+      GDS_IDEA_AI_REVIEWER_APP_PRIVATE_KEY:
+        description: "GitHub App private key for the AI reviewer"
+        required: false
+
+jobs:
+  techdebt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      # No continue-on-error: on a scheduled run a missing App token must fail the job, or the
+      # scan would silently never run. Only a manual run is skipped with a notice.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        with:
+          client-id: ${{ secrets.GDS_IDEA_AI_REVIEWER_APP_ID }}
+          private-key: ${{ secrets.GDS_IDEA_AI_REVIEWER_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+
+      - name: Tech debt scan skipped
+        if: steps.app-token.outcome != 'success'
+        run: echo "::notice::Tech debt scan skipped — could not create a GitHub App token (App not installed on this repo, 'Issues' permission not accepted, or secrets missing/invalid)"
+
+      - name: Checkout AI reviewer
+        if: steps.app-token.outcome == 'success'
+        uses: actions/checkout@v5
+        with:
+          repository: co-cddo/gds-idea-ai-reviewer
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.app-token.outcome == 'success'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        if: steps.app-token.outcome == 'success'
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.app-token.outcome == 'success'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.aws_account_id }}:role/${{ inputs.aws_role_name }}
+          aws-region: ${{ inputs.aws_region }}
+          role-session-name: ai-reviewer-techdebt-${{ github.event.repository.name }}
+
+      - name: Install dependencies
+        if: steps.app-token.outcome == 'success'
+        shell: bash
+        run: uv sync --frozen
+
+      - name: Run tech debt scan
+        if: steps.app-token.outcome == 'success'
+        shell: bash
+        run: uv run python -m ai_reviewer.techdebt
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          MODEL_ID: ${{ inputs.model_id }}
+          AWS_REGION: ${{ inputs.aws_region }}
+          BEDROCK_INFERENCE_PROFILE_ARN: ${{ inputs.inference_profile_arn }}
+          MAX_FILES: ${{ inputs.max_files }}
+          REPO: ${{ github.repository }}
