@@ -1,4 +1,4 @@
-# Monthly Tech Debt Scan Reusable Workflow
+# Tech Debt Scan Reusable Workflow
 #
 # Scans the whole default branch of the calling repo with the AI reviewer (AWS Bedrock Claude
 # and the GitHub MCP Server) and opens one dated issue labelled 'ai-review' with the findings.
@@ -8,11 +8,9 @@
 # Usage in consuming repos (copy this caller next to the ai-review one, e.g.
 # .github/workflows/techdebt.yml):
 #
-#   name: Tech debt scan
+#   name: Tech Debt Scan
 #
 #   on:
-#     schedule:
-#       - cron: "0 6 1 * *"   # 06:00 UTC on the 1st of each month
 #     workflow_dispatch:
 #
 #   jobs:
@@ -20,8 +18,8 @@
 #       uses: co-cddo/gds-idea-workflows-catalogue/.github/workflows/ci_techdebt.yml@main
 #       secrets: inherit
 #
-# A second run on the same UTC day is refused (no scan, no issue, job fails), so do not
-# trigger workflow_dispatch twice in one day.
+# Run it from the Actions tab (Run workflow) or with `gh workflow run techdebt.yml`. A second
+# run on the same UTC day is refused (no scan, no issue, job fails).
 #
 # Prerequisites:
 #   - AWS CDK deployed (ai-reviewer-role exists in the target account)
@@ -31,8 +29,8 @@
 #     permission granted (accept the permission change on every installation)
 #   - The 'ai-review' label must already exist in the consuming repo (the scan fails
 #     rather than create an issue without it)
-#   - Scheduled workflows only run on the default branch, and GitHub disables them after
-#     60 days without repository activity
+#   - The caller must be on the default branch for the Run workflow button to appear, and the
+#     scan reads the default branch whichever branch is selected
 
 name: CI Tech Debt Scan
 
@@ -86,8 +84,8 @@ jobs:
       id-token: write
       contents: read
     steps:
-      # No continue-on-error: on a scheduled run a missing App token must fail the job, or the
-      # scan would silently never run. Only a manual run is skipped with a notice.
+      # A manual run with a missing App token is skipped with a notice. Any other trigger (for
+      # example a schedule added by a caller) must fail the job, or the scan would silently never run.
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
